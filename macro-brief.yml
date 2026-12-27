@@ -1,0 +1,77 @@
+name: macro-brief
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BTC 지표 콘솔 — 매크로 지표 정적 JSON(macro.json) 수집 워크플로 (런타임 서버 0 · 0원)
+#
+# 이 워크플로는 **데이터 레포**(marqhelp-spec/btc-console-data)에 올라간다.
+#   데이터 레포 구성(3개 파일):
+#     ├─ .github/workflows/macro-brief.yml   ← 이 파일
+#     ├─ scripts/build-macro-json.py         ← projects/btc-console/scripts/build-macro-json.py
+#     └─ scripts/btc_core.py                 ← projects/btc-console/scripts/btc_core.py (= btc-signal-miniapp/app.py 원본)
+#   GitHub Pages 설정: Settings → Pages → Source = Deploy from a branch · Branch = main / (root)
+#   앱이 읽는 주소  : https://marqhelp-spec.github.io/btc-console-data/macro.json
+#
+# 수집 항목(CORS 차단 또는 서버 크롤링 필요 — 클라이언트 직접 호출 불가):
+#   · Yahoo Finance : VIX(^VIX) · 미 10년물(^TNX) · S&P 500(^GSPC 1년) · 나스닥 · 다우 · 코스피 · 코스닥 ·
+#                     금(GC=F) · 달러인덱스(DX-Y.NYB) · USD/KRW(KRW=X) + S&P 500 · VIX 일별 이력
+#   · 미 재무부 일일 고시 금리(10년물)   · CNN Business Fear & Greed   · OKX 롱/숏 계좌 비율(rubik)
+# 필요한 Secret 없음 — 전부 키 없는 무료 공개 소스.
+#
+# 신선도: cron 10분 주기 + GitHub Pages CDN 캐시(max-age=600) → 실효 10~20분.
+#   (VIX·금리·미국 지수는 일봉/지연 호가 기준이라 이 주기로 충분)
+# 실패 원칙: 실패한 소스는 null + meta.errors 에 사유. 4개 전부 실패하면 파일을 덮어쓰지 않고
+#   step 이 실패한다(직전 정상 macro.json 유지 → 앱은 그 값을 이전 캐시로 계속 표시).
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  schedule:
+    - cron: '*/10 * * * *' # UTC 기준 10분마다 (GitHub Actions 예약은 수 분 지연될 수 있음)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macro-brief
+  cancel-in-progress: false
+
+jobs:
+  build-macro-json:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps (requests · flask — btc_core.py 재사용)
+        run: python3 -m pip install --quiet requests==2.34.2 flask==3.1.3
+
+      - name: Build macro.json
+        run: python3 scripts/build-macro-json.py --out macro.json --pretty
+
+      - name: Validate macro.json (최소 1개 소스 · meta 존재)
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          d = json.load(open('macro.json', encoding='utf-8'))
+          ok = [k for k in ('yahoo', 'treasury', 'cnn', 'okx_ls') if d.get(k) is not None]
+          print('macro sources ok:', ok, '/ errors:', d.get('meta', {}).get('errors'))
+          assert d.get('meta') and d['meta'].get('builtAtKst'), 'meta 누락'
+          assert ok, '유효한 매크로 소스가 없습니다'
+          PY
+
+      - name: Commit & push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add macro.json
+          if git diff --cached --quiet; then
+            echo "macro.json: 변경 없음 — 커밋 생략"
+            exit 0
+          fi
+          git commit -m "chore(macro): $(TZ=Asia/Seoul date +'%F %H:%M KST') 매크로 지표 갱신"
+          git push
